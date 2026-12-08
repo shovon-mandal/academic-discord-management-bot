@@ -1514,24 +1514,22 @@ class PollMenu(BaseMenu):
     def _refresh(self):
         self._btn.disabled = not (self.secs and self.preset_idx is not None)
 
-    async def _update(self, interaction):
-        """Defer + edit so mobile also sees the updated state."""
-        self._refresh()
-        await interaction.response.defer()
-        await interaction.edit_original_response(
-            content=f"📊 **Create a poll**\n\n{self._status()}", view=self)
-
     async def _pick_secs(self, interaction):
         self.secs = interaction.data["values"]
-        await self._update(interaction)
+        self._refresh()
+        await interaction.response.edit_message(
+            content=f"📊 **Create a poll**\n\n{self._status()}", view=self)
 
     async def _pick_preset(self, interaction):
         self.preset_idx = int(interaction.data["values"][0])
-        await self._update(interaction)
+        self._refresh()
+        await interaction.response.edit_message(
+            content=f"📊 **Create a poll**\n\n{self._status()}", view=self)
 
     async def _pick_duration(self, interaction):
         self.duration_min = int(interaction.data["values"][0])
-        await self._update(interaction)
+        await interaction.response.edit_message(
+            content=f"📊 **Create a poll**\n\n{self._status()}", view=self)
 
     async def _submit(self, interaction):
         await interaction.response.send_modal(PollModal(self))
