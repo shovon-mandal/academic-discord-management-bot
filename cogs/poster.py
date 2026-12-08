@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+from datetime import timedelta
 
 import discord
 from discord.ext import commands
@@ -615,6 +616,34 @@ class Poster(commands.Cog):
             except discord.HTTPException as exc:
                 return f"⚠️ Edit failed: {exc.text or exc}"
             return f"✅ Message edited in <#{ch_id}> — [jump]({orig.jump_url})"
+        if kind == "poll":
+            secs = data["secs"]
+            question = data["question"]
+            answers = data["answers"]
+            duration = data["duration"]  # minutes
+            ok_secs, fail_secs = [], []
+            for sec in secs:
+                ch = self.bot.channel_for(f"sec:{sec}:general")
+                if ch is None:
+                    fail_secs.append(sec)
+                    continue
+                try:
+                    poll = discord.Poll(
+                        question=question,
+                        duration=timedelta(minutes=duration),
+                        multiple=False,
+                    )
+                    for ans in answers:
+                        poll.add_answer(text=ans)
+                    await ch.send(poll=poll)
+                    ok_secs.append(sec)
+                except discord.HTTPException as exc:
+                    log.warning("poll post failed for %s: %s", sec, exc)
+                    fail_secs.append(sec)
+            out = f"✅ Poll posted in: {', '.join(ok_secs) or 'nothing'}"
+            if fail_secs:
+                out += f"\n⚠️ Could not post in: {', '.join(fail_secs)} (channel missing?)"
+            return out
         if kind == "routine":
             rep, _ = await r.check(force_repost=bool(data.get("force")), apply=True)
             return "✅ Routine updated in the sections."

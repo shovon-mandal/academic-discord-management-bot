@@ -1334,6 +1334,178 @@ class AttStopMenu(BaseMenu):
         await done(interaction)
 
 
+# ======================================================================== Poll
+# Preset answer option sets the admin can pick from
+POLL_PRESETS: list[tuple[str, list[str]]] = [
+    ("👍 Good / Moderate / Bad", ["Good 👍", "Moderate 🤔", "Bad 👎"]),
+    ("✅ Yes / No", ["Yes ✅", "No ❌"]),
+    ("✅ Yes / No / Not sure", ["Yes ✅", "No ❌", "Not sure 🤷"]),
+    ("😊 Easy / Medium / Hard", ["Easy 😊", "Medium 😐", "Hard 😰"]),
+    ("⭐ 1–5 stars", ["⭐ 1", "⭐⭐ 2", "⭐⭐⭐ 3", "⭐⭐⭐⭐ 4", "⭐⭐⭐⭐⭐ 5"]),
+    ("📝 Custom (enter below)", []),
+]
+
+POLL_DURATIONS: list[tuple[str, int]] = [
+    ("30 minutes", 30),
+    ("1 hour", 60),
+    ("2 hours", 120),
+    ("6 hours", 360),
+    ("12 hours", 720),
+    ("24 hours", 1440),
+    ("3 days", 4320),
+    ("7 days", 10080),
+]
+
+
+class PollModal(discord.ui.Modal):
+    """Step 3: enter the poll question (and custom answers if chosen)."""
+
+    question = discord.ui.TextInput(label="Poll question", placeholder="e.g. How was today's exam?",
+                                    min_length=3, max_length=200)
+    custom = discord.ui.TextInput(label="Custom options (one per line, 2–10)",
+                                  style=discord.TextStyle.paragraph,
+                                  placeholder="Option A\nOption B\nOption C",
+                                  required=False, max_length=500)
+
+    def __init__(self, menu: "PollMenu"):
+        super().__init__(title="📊 Create poll")
+        self.menu = menu
+        preset_idx = menu.preset_idx
+        if preset_idx is not None and POLL_PRESETS[preset_idx][1]:
+            # Preset chosen — hide custom field hint
+            self.custom.placeholder = "(leave blank — using preset options)"
+
+    async def on_submit(self, interaction: discord.Interaction):
+        m = self.menu
+        question = self.question.value.strip()
+        preset_idx = m.preset_idx
+
+        # Resolve answer options
+        if preset_idx is not None and POLL_PRESETS[preset_idx][1]:
+            answers = POLL_PRESETS[preset_idx][1]
+        else:
+            # Custom
+            raw = self.custom.value.strip()
+            answers = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+            if len(answers) < 2:
+                await interaction.response.send_message(
+                    "⚠️ Provide at least **2 custom options** (one per line).", ephemeral=True)
+                return
+            if len(answers) > 10:
+                await interaction.response.send_message(
+                    "⚠️ Maximum **10 options** allowed.", ephemeral=True)
+                return
+
+        duration = m.duration_min
+        secs = m.secs
+        poster = interaction.client.get_cog("Poster")
+        s = interaction.client.settings
+
+        # Build preview embed
+        sec_label = ", ".join(f"**{sec}**" for sec in secs)
+        opts_text = "\n".join(f"• {a}" for a in answers)
+        dur_text = next((lbl for lbl, v in POLL_DURATIONS if v == duration), f"{duration} min")
+        info_lines = [
+            f"**Question:** {question}",
+            f"**Options:**\n{opts_text}",
+            f"**Duration:** {dur_text}",
+            f"**Sections:** {sec_label} → general-text channel",
+        ]
+        data = {
+            "secs": secs,
+            "question": question,
+            "answers": answers,
+            "duration": duration,
+            "by": interaction.user.name,
+        }
+
+        def render(ch):
+            return None  # Discord renders the native poll; no extra embed needed
+
+        await interaction.response.defer(ephemeral=True)
+        pid = await poster.gate(
+            "poll", data,
+            f"Poll · {sec_label}",
+            info_lines,
+            render,
+            len(secs),
+            by=interaction.user.name,
+        )
+        if pid:
+            await poster.notify_staged(interaction, pid)
+
+
+class PollMenu(BaseMenu):
+    """3-step menu: pick sections → pick preset → pick duration → open modal."""
+
+    def __init__(self, cog, user_id):
+        super().__init__(cog, user_id)
+        self.secs: list[str] = []
+        self.preset_idx: int | None = None
+        self.duration_min: int = 1440  # default 24h
+
+        # --- Step 1: section multi-select ---
+        sec_opts = [
+            discord.SelectOption(label=f"Section {sec}", value=sec, emoji="📚")
+            for sec in cog.s.sections
+        ]
+        sec_sel = discord.ui.Select(
+            placeholder="1️⃣ Choose section(s)", options=sec_opts,
+            min_values=1, max_values=len(sec_opts), row=0)
+        sec_sel.callback = self._pick_secs
+        self.add_item(sec_sel)
+
+        # --- Step 2: preset answer set ---
+        preset_opts = [
+            discord.SelectOption(label=label[:100], value=str(i), emoji="📋" if answers else "✏️")
+            for i, (label, answers) in enumerate(POLL_PRESETS)
+        ]
+        preset_sel = discord.ui.Select(
+            placeholder="2️⃣ Answer options preset", options=preset_opts,
+            min_values=1, max_values=1, row=1)
+        preset_sel.callback = self._pick_preset
+        self.add_item(preset_sel)
+
+        # --- Step 3: duration ---
+        dur_opts = [
+            discord.SelectOption(label=label, value=str(minutes))
+            for label, minutes in POLL_DURATIONS
+        ]
+        dur_sel = discord.ui.Select(
+            placeholder="3️⃣ Duration", options=dur_opts,
+            min_values=1, max_values=1, row=2)
+        dur_sel.callback = self._pick_duration
+        self.add_item(dur_sel)
+
+        # --- Step 4: Create button ---
+        btn = discord.ui.Button(label="📊 Create poll", style=discord.ButtonStyle.success, row=3,
+                                disabled=True)
+        btn.callback = self._submit
+        self.add_item(btn)
+        self._btn = btn
+
+    def _refresh_btn(self):
+        self._btn.disabled = not (self.secs and self.preset_idx is not None)
+        return self
+
+    async def _pick_secs(self, interaction):
+        self.secs = interaction.data["values"]
+        self._refresh_btn()
+        await interaction.response.edit_message(view=self)
+
+    async def _pick_preset(self, interaction):
+        self.preset_idx = int(interaction.data["values"][0])
+        self._refresh_btn()
+        await interaction.response.edit_message(view=self)
+
+    async def _pick_duration(self, interaction):
+        self.duration_min = int(interaction.data["values"][0])
+        await interaction.response.edit_message(view=self)
+
+    async def _submit(self, interaction):
+        await interaction.response.send_modal(PollModal(self))
+
+
 class SectionCourseMenu(BaseMenu):
     """Pick section (+ course) then run an action. action: list | att_report"""
 
@@ -1528,6 +1700,7 @@ B = discord.ButtonStyle
 PANEL_GROUPS = [
     ("Row 1 · 📢 Communication", discord.Color.blurple(), [
         ("announce", "Announce", "📢", B.primary, "Pick section/course → write → posts in their announcement channel (can be scheduled)."),
+        ("poll", "Poll", "📊", B.success, "Section(s) → preset options (Good/Bad, Yes/No…) → duration → posts a native Discord poll in general-text."),
         ("post", "Post as bot", "📤", B.success, "ANY channels (many) + roles → your text / files / link buttons → bot posts it everywhere."),
         ("edit_post", "Edit bot post", "✏️", B.secondary, "Paste a message link → edit the text, buttons or style of any message the bot posted."),
         ("dm", "DM students", "✉️", B.primary, "Pick section/course → write → every student gets a private DM."),
@@ -1740,6 +1913,15 @@ class Panel(commands.Cog):
             return
         if key == "dash":
             await menu(DashMenu(self, uid), "📊 **Section dashboard** — choose a section (or all).")
+            return
+        if key == "poll":
+            sec_count = len(self.s.sections)
+            if sec_count == 0:
+                await interaction.response.send_message("⚠️ No sections configured.", ephemeral=True)
+                return
+            await menu(PollMenu(self, uid),
+                       "📊 **Create a poll** — choose section(s), preset options, duration, then write the question.\n"
+                       "Posts a native Discord poll in each section's 💬 general-text channel.")
             return
         if key == "class_change":
             await menu(ClassChangeMenu(self, uid), "🚫 **Cancel / reschedule / online** — section → class → action → "
