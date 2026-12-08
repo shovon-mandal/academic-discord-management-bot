@@ -458,7 +458,10 @@ class Poster(commands.Cog):
         msg = await ch.send(embed=header, view=self._pv_view(pid, kind, n_targets),
                             allowed_mentions=discord.AllowedMentions.none())
         try:
-            await render(ch)
+            import asyncio, inspect
+            result = render(ch)
+            if inspect.isawaitable(result):
+                await result
         except discord.HTTPException as e:
             await ch.send(f"⚠️ Preview problem: `{e.text or e}`")
         allp = self._pv_load()  # reload: other previews may have changed while this one was being sent
